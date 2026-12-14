@@ -301,7 +301,51 @@ the transaction if any check fails.
   3. Verify every signature against the key in its member's policy,
      including signatures beyond the threshold.
 
+### Transaction ID and authorization root
+
+A new-mode spending condition's *witness* is every field after the fee:
+the policy, the signature count and the signature entries. Execution
+reads none of them, and the signer already commits to the policy.
+
+[SIP-005] defines the transaction ID as the SHA-512/256 hash of the
+serialized transaction. For a transaction with a spending condition in
+mode `0x08` or `0x0d`, compute that hash over a copy in which each such
+condition's witness is replaced by a zero policy length and a zero
+signature count (eight zero bytes). Legacy spending conditions in the
+same transaction keep all their fields. A transaction without a new-mode
+condition keeps its [SIP-005] ID.
+
+The ID still covers the signer, nonce, fee and payload. It no longer
+depends on which members sign or on the randomness of ML-DSA signing,
+and a third party cannot change it.
+
+The block header gains a 32-byte `tx_auth_root`, covered by the block
+hash. It is the root of a Merkle tree built as for `tx_merkle_root`,
+with one leaf per transaction in block order. Each leaf is the
+SHA-512/256 hash of the transaction's witnesses, concatenated in the
+order of its spending conditions. A transaction without a new-mode
+condition contributes the hash of the empty string.
+
+A block is valid only if `tx_merkle_root` matches the transaction IDs,
+`tx_auth_root` matches the witnesses and every witness passes
+[verification](#signing-and-verification).
+
+Nodes MUST relay and mine transactions with their witnesses. Two copies
+of a transaction can share an ID and differ in their witnesses. A node
+MUST NOT reject a transaction because another copy with the same ID
+failed verification.
+
+Because the block hash commits to witnesses separately, a node can
+discard the witnesses of old blocks and still check each block against
+its hash. An ML-DSA-44 witness is 5,084 bytes, against 66 bytes for a
+legacy single-signature condition. Whether nodes discard old witnesses
+by default is outside the scope of this SIP.
+
 # Related Work
+
+Bitcoin's [BIP 141] made the same separation: its transaction ID leaves
+out the witness, and each block commits to the witnesses under a second
+Merkle root.
 
 [SIP-027] recommends sorting hex-encoded public keys to simplify multisig
 recovery. This SIP makes ordering mandatory and sorts member addresses.
@@ -310,6 +354,7 @@ recovery. This SIP makes ordering mandatory and sorts member addresses.
 lets contracts verify ML-DSA signatures. This proposal lets Stacks users
 receive funds before registering a key or deploying a contract.
 
+[BIP 141]: https://bips.dev/141/
 [SIP-005]: ../sip-005/sip-005-blocks-and-transactions.md
 [SIP-027]: ../sip-027/sip-027-non-sequential-multisig-transactions.md
 [NEAR]: https://github.com/near/NEPs/blob/master/neps/nep-0645.md
@@ -340,6 +385,11 @@ activation, the [SIP-015] network checks in `is-standard`,
 in deployed contracts. Nodes must also recognize those versions when
 [admitting transactions to the mempool].
 
+Software that derives a transaction ID by hashing a transaction's raw
+bytes must apply the [new rule](#transaction-id-and-authorization-root)
+to transactions that use either new mode. Reading the new block header
+requires the header version that carries `tx_auth_root`.
+
 [SIP-015]: ../sip-015/sip-015-network-upgrade.md
 [SIP-018]: ../sip-018/sip-018-signed-structured-data.md
 [admitting transactions to the mempool]: https://github.com/stacks-network/stacks-core/blob/4.1.0/stackslib/src/chainstate/stacks/db/blocks.rs#L6464-L6474
@@ -366,14 +416,15 @@ For multisig accounts, wallets should take three steps before funding.
    If the members' algorithms are unknown, use the largest supported
    keys and signatures for this check.
 
-Wallets should omit redundant signatures. Removing one can change the
-transaction ID while leaving the spend valid.
+Wallets should omit redundant signatures. They add to the transaction's
+size and fee without changing its ID.
 
 [transaction size limit]: https://github.com/stacks-network/stacks-core/blob/4.1.0/stacks-codec/src/transaction.rs#L55-L56
 
 # Activation
 
-Modes `0x08` and `0x0d` require a hard fork. Before activation, nodes
+Modes `0x08` and `0x0d` and the header's `tx_auth_root` require a hard
+fork and activate together. Before activation, nodes
 MUST reject transactions using either mode and wallets should withhold
 the new receiving addresses. Historical blocks retain the rules of
 their epoch. The activation criteria and schedule are still open.
